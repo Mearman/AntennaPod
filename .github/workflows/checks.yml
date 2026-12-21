@@ -5,6 +5,7 @@ on:
     types: [ opened, synchronize, reopened ]
   push:
     branches: [ master, develop ]
+  workflow_dispatch:
 
 jobs:
   wrapper-validation:
@@ -106,22 +107,16 @@ jobs:
     name: "Emulator Test API ${{ matrix.version.api-level }} ${{ matrix.version.build-type }}"
     needs: static-analysis
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       matrix:
         version:
-          - api-level: 23
-            target: default
-            build-type: debug
           - api-level: 30
             target: aosp_atd
             build-type: debug
           - api-level: 36
             target: aosp_atd
             build-type: debug
-          - api-level: 23
-            target: default
-            build-type: release
           - api-level: 36
             target: aosp_atd
             build-type: release

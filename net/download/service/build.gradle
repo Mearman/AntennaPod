@@ -7,6 +7,10 @@ apply from: "../../../mockitoAgent.gradle"
 
 android {
     namespace "de.danoeh.antennapod.net.download.service"
+
+    sourceSets {
+        test.resources.srcDir "../../../parser/media/src/test/resources"
+    }
 }
 
 dependencies {
@@ -44,5 +48,6 @@ dependencies {
     testImplementation libs.robolectric
     testImplementation libs.awaitility
     testImplementation libs.mockito.core
+    testImplementation libs.okhttp.mockwebserver
     testImplementation libs.androidx.preference
 }

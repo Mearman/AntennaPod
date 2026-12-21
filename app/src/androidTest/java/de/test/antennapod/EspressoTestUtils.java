@@ -2,6 +2,7 @@ package de.test.antennapod;
 
 import android.content.Context;
 import android.content.Intent;
+import android.widget.EditText;
 import androidx.annotation.IdRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.StringRes;
@@ -15,20 +16,24 @@ import androidx.test.espresso.contrib.RecyclerViewActions;
 import androidx.test.espresso.util.HumanReadables;
 import androidx.test.espresso.util.TreeIterables;
 import android.view.View;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import de.danoeh.antennapod.playback.service.PlaybackService;
 import de.danoeh.antennapod.storage.database.PodDBAdapter;
-import junit.framework.AssertionFailedError;
 
 import de.danoeh.antennapod.R;
 import de.danoeh.antennapod.activity.MainActivity;
 import de.danoeh.antennapod.storage.preferences.UserPreferences;
 import de.danoeh.antennapod.ui.screen.drawer.NavDrawerFragment;
+import androidx.work.WorkManager;
 import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionTimeoutException;
 import org.hamcrest.Matcher;
 
 import java.io.File;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -38,6 +43,7 @@ import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.hasDescendant;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
+import static androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isRoot;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
@@ -47,6 +53,12 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.not;
 
 public class EspressoTestUtils {
+    public static void performWhenReady(@NonNull Matcher<View> viewMatcher, @NonNull ViewAction action,
+                                        long timeoutMillis) {
+        Awaitility.await().atMost(timeoutMillis, TimeUnit.MILLISECONDS).pollInSameThread().ignoreExceptions()
+                .untilAsserted(() -> onView(viewMatcher).perform(action));
+    }
+
     /**
      * Perform action of waiting for a specific view id.
      * https://stackoverflow.com/a/49814995/
@@ -108,7 +120,7 @@ public class EspressoTestUtils {
                 onView(viewMatcher).check(matches(isDisplayed()));
                 // no Exception thrown -> check successful
                 return;
-            } catch (NoMatchingViewException | AssertionFailedError exception) {
+            } catch (RuntimeException exception) {
                 // check was not successful "not found" -> continue waiting
                 if (System.currentTimeMillis() >= endTime) {
                     throw exception;
@@ -146,6 +158,46 @@ public class EspressoTestUtils {
             public void perform(UiController uiController, View view) {
                 View v = view.findViewById(id);
                 v.performClick();
+            }
+        };
+    }
+
+    public static ViewAction clickViewDirectly() {
+        return new ViewAction() {
+            @Override
+            public Matcher<View> getConstraints() {
+                return isDisplayed();
+            }
+
+            @Override
+            public String getDescription() {
+                return "Click the view itself even if a dialog window covers part of it.";
+            }
+
+            @Override
+            public void perform(UiController uiController, View view) {
+                view.performClick();
+                uiController.loopMainThreadUntilIdle();
+            }
+        };
+    }
+
+    public static ViewAction replaceTextDirectly(final String text) {
+        return new ViewAction() {
+            @Override
+            public Matcher<View> getConstraints() {
+                return isAssignableFrom(EditText.class);
+            }
+
+            @Override
+            public String getDescription() {
+                return "Replace the text of the view itself even if a dialog window covers part of it.";
+            }
+
+            @Override
+            public void perform(UiController uiController, View view) {
+                ((EditText) view).setText(text);
+                uiController.loopMainThreadUntilIdle();
             }
         };
     }
@@ -189,6 +241,30 @@ public class EspressoTestUtils {
                 .commit();
     }
 
+    public static void enableSyncOverAnyConnection() {
+        PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation()
+                        .getTargetContext())
+                .edit()
+                .putStringSet(UserPreferences.PREF_MOBILE_UPDATE,
+                        new HashSet<>(Arrays.asList("images", "feed_refresh", "sync",
+                                "episode_download", "auto_download")))
+                .commit();
+    }
+
+    public static void cancelPendingSyncWork() {
+        WorkManager workManager = WorkManager.getInstance(
+                InstrumentationRegistry.getInstrumentation().getTargetContext());
+        try {
+            workManager.cancelUniqueWork("SyncServiceWorkId").getResult().get();
+            workManager.cancelUniqueWork("de.danoeh.antennapod.core.service.FeedUpdateWorker")
+                    .getResult().get();
+            workManager.cancelUniqueWork("feedUpdateManual").getResult().get();
+            workManager.pruneWork().getResult().get();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     public static void setLaunchScreen(String tag) {
         InstrumentationRegistry.getInstrumentation().getTargetContext()
                 .getSharedPreferences(NavDrawerFragment.PREF_NAME, Context.MODE_PRIVATE)
@@ -210,11 +286,59 @@ public class EspressoTestUtils {
     }
 
     public static void clickPreference(@StringRes int title) {
-        onView(withId(R.id.recycler_view)).perform(
-                RecyclerViewActions.actionOnItem(
-                        allOf(hasDescendant(withText(title)),
-                                hasDescendant(withId(android.R.id.widget_frame))),
-                        click()));
+        Matcher<View> preferenceRow = allOf(hasDescendant(withText(title)),
+                hasDescendant(withId(android.R.id.widget_frame)));
+        onView(withId(R.id.recycler_view))
+                .perform(scrollRecyclerUntilItemMatches(preferenceRow))
+                .perform(RecyclerViewActions.actionOnItem(preferenceRow, click()));
+    }
+
+    public static ViewAction scrollRecyclerUntilItemMatches(final Matcher<View> itemViewMatcher) {
+        return new ViewAction() {
+            @Override
+            public Matcher<View> getConstraints() {
+                return isAssignableFrom(RecyclerView.class);
+            }
+
+            @Override
+            public String getDescription() {
+                return "scroll recycler view until an item matches " + itemViewMatcher;
+            }
+
+            @Override
+            public void perform(UiController uiController, View rootView) {
+                RecyclerView recyclerView = (RecyclerView) rootView;
+                LinearLayoutManager layoutManager =
+                        (LinearLayoutManager) recyclerView.getLayoutManager();
+                int itemCount = recyclerView.getAdapter().getItemCount();
+                jumpToPosition(uiController, layoutManager, 0);
+                int pageSize = Math.max(1,
+                        layoutManager.findLastVisibleItemPosition() - layoutManager.findFirstVisibleItemPosition());
+                for (int anchor = 0; anchor < itemCount; anchor += pageSize) {
+                    for (int offset = 0; offset < pageSize && anchor + offset < itemCount; offset++) {
+                        RecyclerView.ViewHolder holder =
+                                recyclerView.findViewHolderForAdapterPosition(anchor + offset);
+                        if (holder != null && itemViewMatcher.matches(holder.itemView)) {
+                            jumpToPosition(uiController, layoutManager, anchor + offset);
+                            return;
+                        }
+                    }
+                    jumpToPosition(uiController, layoutManager, Math.min(anchor + pageSize, itemCount - 1));
+                }
+                throw new PerformException.Builder()
+                        .withActionDescription(getDescription())
+                        .withViewDescription(HumanReadables.describe(rootView))
+                        .withCause(new RuntimeException("No item matches " + itemViewMatcher))
+                        .build();
+            }
+        };
+    }
+
+    private static void jumpToPosition(UiController uiController, LinearLayoutManager layoutManager,
+            int position) {
+        layoutManager.scrollToPositionWithOffset(position, 0);
+        uiController.loopMainThreadForAtLeast(100);
+        uiController.loopMainThreadUntilIdle();
     }
 
     public static void clickBottomNavItem(@StringRes int text) {
